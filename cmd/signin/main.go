@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +42,7 @@ func main() {
 	}
 	sort.Strings(files)
 	up := upstream.New()
+	retries := retryCount()
 
 	var rows []row
 	okN, alreadyN, failN, disabledN, unconfirmedN, badDevN := 0, 0, 0, 0, 0, 0
@@ -79,7 +81,7 @@ func main() {
 		}
 
 		// 签到
-		checkedIn, _, enable, serr := up.CheckinStatus(a)
+		checkedIn, _, enable, serr := checkinStatusWithRetry(up, a, retries)
 		switch {
 		case serr != nil:
 			if isAlready(serr.Error()) {
@@ -102,20 +104,20 @@ func main() {
 		default:
 			// claim 前先记录签到包基线，用于事后校验是否真的到账
 			beforeChk := int64(-1)
-			if sum, e := up.UserCreditSummary(a); e == nil {
+			if sum, e := creditSummaryWithRetry(up, a, retries); e == nil {
 				beforeChk = sum.Checkin
 			}
 
-			// 服务端限流（code=9074）时退避重试，最多 3 次
+			// 签到请求失败时退避重试，默认共 3 次尝试（重试 2 次）
 			var claimErr error
-			for attempt := 1; attempt <= 3; attempt++ {
+			for attempt := 1; attempt <= retries+1; attempt++ {
 				claimErr = up.CheckinClaim(a)
-				if claimErr == nil || !errors.Is(claimErr, upstream.ErrBusy) {
+				if claimErr == nil {
 					break
 				}
-				if attempt < 3 {
+				if attempt <= retries {
 					wait := time.Duration(attempt*attempt) * 3 * time.Second
-					fmt.Printf("   ⏳ %s 设备校验未通过，%v 后重试 (%d/3)\n", r.uid, wait, attempt)
+					fmt.Printf("   ⏳ %s 签到请求失败，%v 后重试 (%d/%d): %s\n", r.uid, wait, attempt, retries, short(claimErr.Error()))
 					time.Sleep(wait)
 				}
 			}
@@ -134,9 +136,9 @@ func main() {
 			}
 
 			// 回查确认：claim 成功也要验证积分真的到账
-			afterIn, _, _, aerr := up.CheckinStatus(a)
+			afterIn, _, _, aerr := checkinStatusWithRetry(up, a, retries)
 			afterChk := int64(0)
-			if sum, e := up.UserCreditSummary(a); e == nil {
+			if sum, e := creditSummaryWithRetry(up, a, retries); e == nil {
 				afterChk = sum.Checkin
 			}
 			gained := afterChk > beforeChk && beforeChk >= 0
@@ -163,7 +165,7 @@ func main() {
 		}
 
 		// 查积分（拆分签到包 / 月赠包）
-		if sum, qerr := up.UserCreditSummary(a); qerr == nil {
+		if sum, qerr := creditSummaryWithRetry(up, a, retries); qerr == nil {
 			r.remain, r.hasRem = sum.Total, true
 			r.month, r.checkin, r.chkExp = sum.Month, sum.Checkin, sum.ChkExp
 			// 仅在状态本身无详情时，才用积分信息补充，避免覆盖签到结果
@@ -178,8 +180,8 @@ func main() {
 	// 报告
 	fmt.Println()
 	fmt.Println("┌────────────────────┬───────────────┬──────────────┬───────┬───────┬───────┬──────────────────────────────┐")
-	fmt.Println("│ UID                │ 昵称          │ 状态         │ 总计  │ 月赠  │ 签到  │ 详情                         │")
-	fmt.Println("├────────────────────┼───────────────┼──────────────┼───────┼───────┼───────┼──────────────────────────────┤")
+	fmt.Println("│ UID                │ 昵称          │ 状态         │ 总计  │ 月赠  │ 签到包  │ 详情                         │")
+	fmt.Println("├────────────────────┼───────────────┼──────────────┼───────┼───────┼─────────┼──────────────────────────────┤")
 	for _, r := range rows {
 		total, month, chk := "-", "-", "-"
 		if r.hasRem {
@@ -193,10 +195,10 @@ func main() {
 		}
 		fmt.Printf("│ %s │ %s │ %s │ %s │ %s │ %s │ %s │\n",
 			pad(trunc(r.uid, 18), 18), pad(trunc(r.nick, 13), 13),
-			pad(trunc(r.status, 12), 12), pad(total, 5), pad(month, 5), pad(chk, 5),
+			pad(trunc(r.status, 12), 12), pad(total, 5), pad(month, 5), pad(chk, 7),
 			pad(trunc(r.detail, 28), 28))
 	}
-	fmt.Println("└────────────────────┴───────────────┴──────────────┴───────┴───────┴───────┴──────────────────────────────┘")
+	fmt.Println("└────────────────────┴───────────────┴──────────────┴───────┴───────┴─────────┴──────────────────────────────┘")
 	fmt.Println()
 	fmt.Printf("📊 总计=%d  签到成功=%d  已签=%d  禁用=%d  未确认=%d  设备异常=%d  失败=%d\n",
 		len(rows), okN, alreadyN, disabledN, unconfirmedN, badDevN, failN)
@@ -221,6 +223,54 @@ func isAlready(msg string) bool {
 	return strings.Contains(s, "已签到") ||
 		strings.Contains(s, "already check") ||
 		strings.Contains(s, "already checked")
+}
+
+// retryCount 返回失败后的重试次数，默认 2 次（共 3 次尝试），
+// 可用环境变量 SIGNIN_RETRY 覆盖（0~5）。
+func retryCount() int {
+	const def = 2
+	v := strings.TrimSpace(os.Getenv("SIGNIN_RETRY"))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 || n > 5 {
+		return def
+	}
+	return n
+}
+
+// checkinStatusWithRetry 查询签到状态；临时失败时退避重试。
+// 「今日已签到」属于正常结果，不重试。
+func checkinStatusWithRetry(up *upstream.Client, a *auth.Auth, retries int) (checkedIn bool, credits int64, enable bool, err error) {
+	for attempt := 1; attempt <= retries+1; attempt++ {
+		checkedIn, credits, enable, err = up.CheckinStatus(a)
+		if err == nil || isAlready(err.Error()) || attempt > retries {
+			return
+		}
+		wait := time.Duration(attempt*attempt) * 3 * time.Second
+		fmt.Printf("   ⏳ %s 查询签到状态失败，%v 后重试 (%d/%d): %s\n", a.UID, wait, attempt, retries, short(err.Error()))
+		time.Sleep(wait)
+	}
+	return
+}
+
+// creditSummaryWithRetry 查询积分；临时失败时退避重试。
+func creditSummaryWithRetry(up *upstream.Client, a *auth.Auth, retries int) (*upstream.CreditSummary, error) {
+	var (
+		sum *upstream.CreditSummary
+		err error
+	)
+	for attempt := 1; attempt <= retries+1; attempt++ {
+		sum, err = up.UserCreditSummary(a)
+		if err == nil || attempt > retries {
+			return sum, err
+		}
+		wait := time.Duration(attempt*attempt) * 2 * time.Second
+		fmt.Printf("   ⏳ %s 查询积分失败，%v 后重试 (%d/%d): %s\n", a.UID, wait, attempt, retries, short(err.Error()))
+		time.Sleep(wait)
+	}
+	return sum, err
 }
 
 // trunc 按「显示宽度」截断：CJK 字符算 2 列，ASCII 算 1 列，避免截断出半个汉字。

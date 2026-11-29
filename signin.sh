@@ -13,7 +13,7 @@ SERVERCHAN_API="${SERVERCHAN_API%/}"
 BARK_URL="${BARK_URL:-}"
 BARK_URL="${BARK_URL%/}"
 
-# 每天只成功签到一次：今日已成功后，兜底任务直接退出，
+# 每天只成功签到一次：今日已成功后，重复执行直接退出，
 # 不调用 TRAE 接口、也不发送通知，降低风控风险。
 AUTH_DIR="${1:-auths}"
 STATE_FILE="$AUTH_DIR/.signin-state"
@@ -72,14 +72,14 @@ while IFS= read -r line; do
     fi
 done <<< "$SIGNIN_OUTPUT"
 
-# 今日签到成功则写入标记，后续兜底任务据此直接跳过（不再调用接口/发通知）。
+# 今日签到成功则写入标记，同一天再次执行时据此直接跳过（不再调用接口/发通知）。
 # 成功标准：无失败、无未确认、无设备异常，且至少有账号签到成功或今日已签。
 is_num() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 if is_num "$FAIL" && is_num "$UNCONF" && is_num "$BUSY" && is_num "$OK" && is_num "$ALREADY" &&
    [ "$FAIL" -eq 0 ] && [ "$UNCONF" -eq 0 ] && [ "$BUSY" -eq 0 ] &&
    { [ "$OK" -gt 0 ] || [ "$ALREADY" -gt 0 ]; }; then
   date +%F > "$STATE_FILE"
-  echo "📌 今日签到成功，已记录标记（后续兜底任务将跳过）"
+  echo "📌 今日签到成功，已记录标记（今日重复执行将跳过）"
 fi
 
 # 构建 Server酱 推送内容
