@@ -27,6 +27,8 @@ type row struct {
 	month   int64 // 月赠额度
 	checkin int64 // 签到奖励额度
 	chkExp  int64 // 签到包过期（Unix 秒）
+	gain    int64 // 本次签到实际到账积分
+	hasGain bool  // 是否成功取得本次到账积分
 }
 
 func main() {
@@ -138,10 +140,20 @@ func main() {
 			// 回查确认：claim 成功也要验证积分真的到账
 			afterIn, _, _, aerr := checkinStatusWithRetry(up, a, retries)
 			afterChk := int64(0)
+			afterKnown := false
 			if sum, e := creditSummaryWithRetry(up, a, retries); e == nil {
 				afterChk = sum.Checkin
+				afterKnown = true
 			}
-			gained := afterChk > beforeChk && beforeChk >= 0
+			gained := afterKnown && afterChk > beforeChk && beforeChk >= 0
+			// 记录本次实际到账积分，避免按固定 100 分估算
+			if beforeChk >= 0 && afterKnown {
+				r.gain = afterChk - beforeChk
+				if r.gain < 0 {
+					r.gain = 0
+				}
+				r.hasGain = true
+			}
 
 			switch {
 			case afterIn && aerr == nil:
@@ -202,7 +214,13 @@ func main() {
 	fmt.Println()
 	fmt.Printf("📊 总计=%d  签到成功=%d  已签=%d  禁用=%d  未确认=%d  设备异常=%d  失败=%d\n",
 		len(rows), okN, alreadyN, disabledN, unconfirmedN, badDevN, failN)
-	fmt.Printf("💰 本次确认到账积分=%d\n", okN*100)
+	var gainSum int64
+	for _, r := range rows {
+		if r.hasGain {
+			gainSum += r.gain
+		}
+	}
+	fmt.Printf("💰 本次确认到账积分=%d\n", gainSum)
 
 	// 签到包过期提醒（7 天内）
 	now := time.Now().Unix()

@@ -59,6 +59,8 @@ UNCONF=${UNCONF:-0}
 # 设备异常：设备号未被服务端认可（code=9074）
 BUSY=$(echo "$SIGNIN_OUTPUT" | grep -oP '设备异常=\K\d+' || echo "0")
 BUSY=${BUSY:-0}
+# 本次实际到账积分（签到前后签到包差值）
+GAIN=$(echo "$SIGNIN_OUTPUT" | grep -oP '本次确认到账积分=\K\d+' || echo "?")
 
 # 提取每个账号的信息（表格列：UID | 昵称 | 状态 | 总计 | 月赠 | 签到 | 详情）
 ACCOUNTS=""
@@ -68,7 +70,7 @@ while IFS= read -r line; do
         status=$(echo "$line" | sed 's/│/\n/g' | sed -n '4p' | xargs)
         total=$(echo "$line" | sed 's/│/\n/g' | sed -n '5p' | xargs)
         chk=$(echo "$line" | sed 's/│/\n/g' | sed -n '7p' | xargs)
-        ACCOUNTS="${ACCOUNTS}${nick} ${status} 总${total}(签到${chk})"$'\n'
+        ACCOUNTS="${ACCOUNTS}${nick} ${status} 总${total}(签到包${chk#+})"$'\n'
     fi
 done <<< "$SIGNIN_OUTPUT"
 
@@ -100,7 +102,7 @@ else
     TITLE="❌ TRAE 签到失败"
 fi
 
-BODY="总计${TOTAL} | 成功${OK} | 已签${ALREADY} | 禁用${DISABLED} | 未确认${UNCONF} | 设备异常${BUSY} | 失败${FAIL}"$'\n'"${ACCOUNTS}"
+BODY="总计${TOTAL} | 成功${OK} | 已签${ALREADY} | 禁用${DISABLED} | 未确认${UNCONF} | 设备异常${BUSY} | 失败${FAIL} | 本次到账${GAIN}"$'\n'"${ACCOUNTS}"
 
 # 发送通知：Server酱 / Bark 可单独启用，也可同时启用
 SENT=0

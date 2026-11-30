@@ -63,6 +63,7 @@ jobs:
           echo "$SIGNIN_OUTPUT" | grep -oP '未确认=\K\d+' | head -1 | xargs -I{} echo "unconf={}" >> $GITHUB_OUTPUT || echo "unconf=0" >> $GITHUB_OUTPUT
           echo "$SIGNIN_OUTPUT" | grep -oP '设备异常=\K\d+' | head -1 | xargs -I{} echo "busy={}" >> $GITHUB_OUTPUT || echo "busy=0" >> $GITHUB_OUTPUT
           echo "$SIGNIN_OUTPUT" | grep -oP '失败=\K\d+' | head -1 | xargs -I{} echo "fail={}" >> $GITHUB_OUTPUT || echo "fail=?" >> $GITHUB_OUTPUT
+          echo "$SIGNIN_OUTPUT" | grep -oP '本次确认到账积分=\K\d+' | head -1 | xargs -I{} echo "gain={}" >> $GITHUB_OUTPUT || echo "gain=?" >> $GITHUB_OUTPUT
           # 只有 token 真正刷新过才需要回写 Secret
           if echo "$SIGNIN_OUTPUT" | grep -q "token 刷新成功"; then
             echo "refreshed=1" >> $GITHUB_OUTPUT
@@ -82,7 +83,7 @@ jobs:
             exit 0
           fi
           TITLE="✅ TRAE签到"
-          BODY="总计${{ steps.result.outputs.total }} 成功${{ steps.result.outputs.ok }} 已签${{ steps.result.outputs.already }} 禁用${{ steps.result.outputs.disabled }} 未确认${{ steps.result.outputs.unconf }} 设备异常${{ steps.result.outputs.busy }} 失败${{ steps.result.outputs.fail }}"
+          BODY="总计${{ steps.result.outputs.total }} 成功${{ steps.result.outputs.ok }} 已签${{ steps.result.outputs.already }} 禁用${{ steps.result.outputs.disabled }} 未确认${{ steps.result.outputs.unconf }} 设备异常${{ steps.result.outputs.busy }} 失败${{ steps.result.outputs.fail }} 本次到账${{ steps.result.outputs.gain }}"
           if [ "${{ steps.result.outputs.busy }}" -gt 0 ] 2>/dev/null; then
             TITLE="🔑 TRAE设备号异常"
           fi
